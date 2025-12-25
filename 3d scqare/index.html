@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Wavy Cube Animation</title>
+  <style>
+    * {
+      border: 0;
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    :root {
+      --black: hsl(0 0% 0%);
+      --white: hsl(0 0% 100%);
+      --trans-dur: 0.3s;
+      color-scheme: light dark;
+    }
+    body {
+      background-color: light-dark(var(--white), var(--black));
+      color: light-dark(var(--black), var(--white));
+      font: 16px / 1.5 sans-serif;
+      display: grid;
+      place-items: center;
+      height: 100vh;
+      transition:
+        background-color var(--trans-dur),
+        color var(--trans-dur);
+    }
+    canvas {
+      display: block;
+      object-fit: contain;
+      max-width: 100vw;
+      max-height: 100vh;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="canvas" aria-label="Rotating cube made of wavy horizontal lines"></canvas>
+
+  <script>
+    class WavyCube {
+      constructor(el) {
+        this.canvas = document.querySelector(el);
+        this.ctx = this.canvas?.getContext("2d");
+        this.cubeSize = 320;
+        this.edgeFadeWidth = 15;
+        this.lightDir = [0, 0, 1];
+        this.lineCount = 16;
+        this.lineSpacing = 40;
+        this.lineWidth = 2;
+        this.maxAmplitude = 32;
+        this.rotationSpeed = 0.02;
+        this.themeQuery = window.matchMedia("(prefers-color-scheme: dark)");
+        this.waveFrequency = 0.5;
+        this.isDark = false;
+        this.width = 0;
+        this.height = 0;
+        this.rotX = 0;
+        this.rotY = 0;
+        this.time = 0;
+      }
+
+      get lineColor() {
+        return this.isDark ? "hsl(0, 0%, 100%)" : "hsl(0, 0%, 0%)";
+      }
+
+      init() {
+        this.checkDarkTheme();
+        this.resize();
+        this.draw();
+        this.themeQuery.addEventListener("change", () => this.checkDarkTheme());
+        window.addEventListener("resize", () => this.resize());
+      }
+
+      applyMatrix(v, m) {
+        return [
+          v[0] * m[0] + v[1] * m[1] + v[2] * m[2],
+          v[0] * m[3] + v[1] * m[4] + v[2] * m[5],
+          v[0] * m[6] + v[1] * m[7] + v[2] * m[8]
+        ];
+      }
+
+      checkDarkTheme() {
+        this.isDark = this.themeQuery.matches;
+      }
+
+      dot(v1, v2) {
+        return v1[0] * v2[0] + v1[1] * v2[1] + v1[2] * v2[2];
+      }
+
+      draw() {
+        if (!this.ctx) return;
+
+        this.ctx.clearRect(0, 0, this.width, this.height);
+        this.ctx.strokeStyle = this.lineColor;
+        this.ctx.lineWidth = this.lineWidth;
+        this.ctx.lineCap = "round";
+
+        this.rotX = (this.rotX + this.rotationSpeed) % (2 * Math.PI);
+        this.rotY = (this.rotY + this.rotationSpeed) % (2 * Math.PI);
+        this.time += 0.1;
+
+        const rotMat = this.getRotationMatrix(this.rotX, this.rotY);
+        const invRotMat = this.transpose(rotMat);
+        const totalHeight = (this.lineCount - 1) * this.lineSpacing;
+        const startY = (this.height / 2) - (totalHeight / 2);
+        const r = this.cubeSize / 2;
+
+        for (let i = 0; i < this.lineCount; i++) {
+          const screenY = startY + (i * this.lineSpacing);
+          this.ctx.beginPath();
+
+          for (let screenX = 0; screenX < this.width; screenX++) {
+            const cx = screenX - this.width / 2;
+            const cy = screenY - this.height / 2;
+            const cz = 500;
+            const rayOrigin = [cx, cy, cz];
+            const rayDir = [0, 0, -1];
+            const localOrigin = this.applyMatrix(rayOrigin, invRotMat);
+            const localDir = this.applyMatrix(rayDir, invRotMat);
+            const hit = this.intersectBox(localOrigin, localDir, r);
+            let yOffset = 0;
+
+            if (hit) {
+              const hp = [
+                localOrigin[0] + localDir[0] * hit.t,
+                localOrigin[1] + localDir[1] * hit.t,
+                localOrigin[2] + localDir[2] * hit.t
+              ];
+
+              const distances = [
+                r - Math.abs(hp[0]),
+                r - Math.abs(hp[1]),
+                r - Math.abs(hp[2])
+              ];
+              distances.sort((a, b) => a - b);
+              const distToEdge = distances[1];
+
+              let edgeFactor = distToEdge / this.edgeFadeWidth;
+              edgeFactor = Math.max(0, Math.min(1, edgeFactor));
+              edgeFactor = edgeFactor * (2 - edgeFactor);
+
+              const sceneNormal = this.applyMatrix(hit.normal, rotMat);
+              let intensity = this.dot(sceneNormal, this.lightDir);
+
+              let ampFactor = (0.5 - intensity * 0.5) + 0.1;
+              ampFactor = Math.max(0, Math.min(1, ampFactor));
+              ampFactor = ampFactor ** 2 * (3 - 2 * ampFactor);
+
+              const wave = Math.sin((screenX * this.waveFrequency) + this.time);
+              yOffset = wave * this.maxAmplitude * ampFactor * edgeFactor;
+            }
+
+            if (screenX === 0) {
+              this.ctx.moveTo(screenX, screenY + yOffset);
+            } else {
+              this.ctx.lineTo(screenX, screenY + yOffset);
+            }
+          }
+          this.ctx.stroke();
+        }
+
+        requestAnimationFrame(() => this.draw());
+      }
+
+      getRotationMatrix(rx, ry) {
+        const cx = Math.cos(rx);
+        const sx = Math.sin(rx);
+        const cy = Math.cos(ry);
+        const sy = Math.sin(ry);
+        return [
+          cy, sx * sy, cx * sy,
+          0, cx, -sx,
+          -sy, sx * cy, cx * cy
+        ];
+      }
+
+      intersectBox(origin, dir, size) {
+        const tMinRef = { t: -Infinity, normal: [0, 0, 0] };
+        const tMaxRef = { t: Infinity };
+
+        if (!this.intersectSlab(origin[0], dir[0], size, 0, tMinRef, tMaxRef)) {
+          return null;
+        }
+        if (!this.intersectSlab(origin[1], dir[1], size, 1, tMinRef, tMaxRef)) {
+          return null;
+        }
+        if (!this.intersectSlab(origin[2], dir[2], size, 2, tMinRef, tMaxRef)) {
+          return null;
+        }
+
+        if (tMinRef.t < 0 || tMinRef.t > tMaxRef.t) {
+          return null;
+        }
+
+        return {
+          t: tMinRef.t,
+          normal: tMinRef.normal
+        };
+      }
+
+      intersectSlab(originAxis, dirAxis, size, axisIndex, tMin, tMax) {
+        if (Math.abs(dirAxis) < 1e-5) {
+          if (Math.abs(originAxis) > size) {
+            return false;
+          }
+        } else {
+          const invDir = 1 / dirAxis;
+          let t1 = (-size - originAxis) * invDir;
+          let t2 = (size - originAxis) * invDir;
+          let n1 = [0, 0, 0];
+          let n2 = [0, 0, 0];
+
+          n1[axisIndex] = -1;
+          n2[axisIndex] = 1;
+
+          if (t1 > t2) {
+            [t1, t2] = [t2, t1];
+            n1 = n2;
+          }
+          if (t1 > tMin.t) {
+            tMin.t = t1;
+            tMin.normal = n1;
+          }
+          if (t2 < tMax.t) {
+            tMax.t = t2;
+          }
+        }
+        return tMin.t <= tMax.t;
+      }
+
+      resize() {
+        if (!this.canvas) return;
+
+        const ratio = window.devicePixelRatio;
+        this.width = 800;
+        this.height = 600;
+        this.canvas.width = this.width * ratio;
+        this.canvas.height = this.height * ratio;
+        this.canvas.style.width = this.width + "px";
+        this.canvas.style.height = this.height + "px";
+        this.ctx?.scale(ratio, ratio);
+      }
+
+      transpose(m) {
+        return [
+          m[0], m[3], m[6],
+          m[1], m[4], m[7],
+          m[2], m[5], m[8]
+        ];
+      }
+    }
+
+    window.addEventListener("DOMContentLoaded", () => {
+      const cube = new WavyCube("#canvas");
+      cube.init();
+    });
+  </script>
+</body>
+</html>
